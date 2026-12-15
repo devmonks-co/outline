@@ -6,7 +6,7 @@ set -euo pipefail
 git fetch -q upstream main
 base="$(git merge-base HEAD upstream/main)"
 bad="$(git diff --name-only --diff-filter=ACMR "$base" HEAD | grep -E \
-  '^(flow\.conf|CLAUDE\.md|openspec/|\.claude/(agents|rules|commands)/|\.claude/skills/openspec-|scripts/(ci-report|upstream-clean)\.sh|\.github/ISSUE_TEMPLATE/small-change\.md)' || true)"
+  '^(flow\.conf|CLAUDE\.md|openspec/|\.claude/(agents|rules|commands)/|\.claude/settings\.json|\.claude/skills/openspec-|scripts/(ci-report|upstream-clean)\.sh|\.github/ISSUE_TEMPLATE/small-change\.md)' || true)"
 newmd="$(git diff --name-only --diff-filter=A "$base" HEAD | grep -E '\.md$' || true)"
 if [ -n "$bad$newmd" ]; then
   echo "Not clean for upstream:"; printf '%s\n' $bad $newmd | sort -u; exit 1
