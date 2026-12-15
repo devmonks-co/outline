@@ -251,7 +251,7 @@ export class NotionClient {
 
   async fetchRootPages() {
     const pages: Page[] = [];
-    const databaseIds = new Set<string>();
+    const databases = new Map<string, Page>();
 
     let cursor: string | undefined;
     let hasMore = true;
@@ -286,22 +286,35 @@ export class NotionClient {
         // A database with several data sources is returned once per data source.
         if (
           item.database_parent.type === "workspace" &&
-          !databaseIds.has(item.parent.database_id)
+          !databases.has(item.parent.database_id)
         ) {
-          databaseIds.add(item.parent.database_id);
-          pages.push({
+          const database: Page = {
             type: PageType.Database,
             id: item.parent.database_id,
             name: this.parseTitle(item, {
               maxLength: CollectionValidation.maxNameLength,
             }),
             emoji: this.parseEmoji(item),
-          });
+          };
+          databases.set(database.id, database);
+          pages.push(database);
         }
       });
 
       hasMore = response.has_more;
       cursor = response.next_cursor ?? undefined;
+    }
+
+    // A data source search result carries the data source title, not the database title.
+    for (const database of databases.values()) {
+      const result = await this.fetchWithRetry(() =>
+        this.client.databases.retrieve({ database_id: database.id })
+      );
+      if (isFullDatabase(result)) {
+        database.name = this.parseTitle(result, {
+          maxLength: CollectionValidation.maxNameLength,
+        });
+      }
     }
 
     return pages;
