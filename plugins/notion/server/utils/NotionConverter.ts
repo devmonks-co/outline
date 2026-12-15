@@ -31,7 +31,7 @@ import type {
   LinkPreviewBlockObjectResponse,
   SyncedBlockBlockObjectResponse,
   LinkToPageBlockObjectResponse,
-} from "@notionhq/client/build/src/api-endpoints";
+} from "@notionhq/client";
 import { isArray } from "es-toolkit/compat";
 import { NoticeTypes } from "@shared/editor/nodes/Notice";
 import type { ProsemirrorData, ProsemirrorDoc } from "@shared/types";

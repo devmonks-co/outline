@@ -1,4 +1,11 @@
 import { APIErrorCode, APIResponseError } from "@notionhq/client";
+import type {
+  DatabaseObjectResponse,
+  DataSourceObjectResponse,
+  PageObjectResponse,
+  RichTextItemResponse,
+} from "@notionhq/client";
+import Logger from "@server/logging/Logger";
 import { NotionClient } from "./notion";
 
 const apiError = (
@@ -28,41 +35,97 @@ const list = <T>(results: T[]) => ({
   next_cursor: null,
 });
 
-const titleOf = (name: string) => [{ plain_text: name }];
+const titleOf = (name: string): RichTextItemResponse[] => [
+  {
+    type: "text",
+    text: { content: name, link: null },
+    plain_text: name,
+    href: null,
+    annotations: {
+      bold: false,
+      italic: false,
+      strikethrough: false,
+      underline: false,
+      code: false,
+      color: "default",
+    },
+  },
+];
+
+const createdAt = "2024-01-01T00:00:00.000Z";
 
 const dataSource = (
   id: string,
   databaseId: string,
   name: string,
-  databaseParent: { type: string } = { type: "workspace" }
-) => ({
-  object: "data_source" as const,
+  databaseParent: DataSourceObjectResponse["database_parent"] = {
+    type: "workspace",
+    workspace: true,
+  }
+): DataSourceObjectResponse => ({
+  object: "data_source",
   id,
   properties: {},
   title: titleOf(name),
+  description: [],
   icon: null,
-  created_by: { id: "u1" },
+  cover: null,
+  url: `https://notion.so/${id}`,
+  public_url: null,
+  is_inline: false,
+  database_type: null,
+  in_trash: false,
+  archived: false,
+  created_time: createdAt,
+  last_edited_time: createdAt,
+  created_by: { object: "user", id: "u1" },
+  last_edited_by: { object: "user", id: "u1" },
   parent: { type: "database_id", database_id: databaseId },
   database_parent: databaseParent,
 });
 
-const row = (id: string, name: string) => ({
-  object: "page" as const,
+const row = (id: string, name: string): PageObjectResponse => ({
+  object: "page",
   id,
   url: `https://notion.so/${id}`,
+  public_url: null,
   icon: null,
-  parent: { type: "data_source_id" },
-  properties: { Name: { type: "title", title: titleOf(name) } },
+  cover: null,
+  created_time: createdAt,
+  last_edited_time: createdAt,
+  created_by: { object: "user", id: "u1" },
+  last_edited_by: { object: "user", id: "u1" },
+  in_trash: false,
+  archived: false,
+  is_archived: false,
+  is_locked: false,
+  parent: { type: "data_source_id", data_source_id: "ds1", database_id: "db1" },
+  properties: {
+    Name: { id: "title", type: "title", title: titleOf(name) },
+  },
 });
 
-const database = (dataSourceIds: string[]) => ({
-  object: "database" as const,
+const database = (
+  dataSourceIds: string[],
+  name = "Tasks"
+): DatabaseObjectResponse => ({
+  object: "database",
   id: "db1",
   url: "https://notion.so/db1",
-  title: titleOf("Tasks"),
+  public_url: null,
+  title: titleOf(name),
+  description: [],
+  parent: { type: "workspace", workspace: true },
+  is_inline: false,
+  is_locked: false,
+  show_data_source_title: false,
+  database_type: null,
+  in_trash: false,
+  archived: false,
   icon: null,
-  created_time: "2024-01-01T00:00:00.000Z",
-  last_edited_time: "2024-01-02T00:00:00.000Z",
+  cover: null,
+  created_time: createdAt,
+  last_edited_time: createdAt,
   data_sources: dataSourceIds.map((id) => ({ id, name: id })),
 });
 
@@ -135,17 +198,19 @@ describe("NotionClient", () => {
     const setup = (dataSourceIds: string[]) => {
       const notion = new NotionClient("token", { window: 1, limit: 1000 });
       vi.spyOn(notion["client"].databases, "retrieve").mockResolvedValue(
-        database(dataSourceIds) as never
+        database(dataSourceIds)
       );
       vi.spyOn(notion["client"].dataSources, "retrieve").mockResolvedValue(
-        dataSource("ds1", "db1", "Tasks") as never
+        dataSource("ds1", "db1", "Tasks")
       );
       vi.spyOn(notion["client"].users, "retrieve").mockResolvedValue({
         object: "user",
         type: "person",
         id: "u1",
         name: "Author",
-      } as never);
+        avatar_url: null,
+        person: {},
+      });
       return notion;
     };
 
@@ -153,14 +218,11 @@ describe("NotionClient", () => {
       const notion = setup(["ds1", "ds2"]);
       const query = vi
         .spyOn(notion["client"].dataSources, "query")
-        .mockImplementation((async ({
-          data_source_id,
-        }: {
-          data_source_id: string;
-        }) =>
+        .mockImplementation(async ({ data_source_id }) =>
           list(
             data_source_id === "ds1" ? [row("p1", "One")] : [row("p2", "Two")]
-          )) as never);
+          )
+        );
 
       const result = await notion.fetchDatabase("db1", { titleMaxLength: 100 });
 
@@ -172,7 +234,7 @@ describe("NotionClient", () => {
     it("should import a database with one data source as before", async () => {
       const notion = setup(["ds1"]);
       vi.spyOn(notion["client"].dataSources, "query").mockResolvedValue(
-        list([row("p1", "One")]) as never
+        list([row("p1", "One")])
       );
 
       const result = await notion.fetchDatabase("db1", { titleMaxLength: 100 });
@@ -185,33 +247,44 @@ describe("NotionClient", () => {
 
     it("should skip a data source that cannot be read", async () => {
       const notion = setup(["ds1", "ds2"]);
+      const warn = vi.spyOn(Logger, "warn").mockImplementation(() => {});
       vi.spyOn(notion["client"].dataSources, "query").mockImplementation(
-        (async ({ data_source_id }: { data_source_id: string }) => {
+        async ({ data_source_id }) => {
           if (data_source_id === "ds1") {
             throw apiError(APIErrorCode.ObjectNotFound, 404);
           }
           return list([row("p2", "Two")]);
-        }) as never
+        }
       );
 
       const result = await notion.fetchDatabase("db1", { titleMaxLength: 100 });
 
       expect(result.pages.map((page) => page.id)).toEqual(["p2"]);
+      expect(warn).toHaveBeenCalledWith(
+        expect.stringContaining("Skipping Notion data source query for ds1")
+      );
     });
 
     it("should list a root database with two data sources once", async () => {
       const notion = new NotionClient("token");
       vi.spyOn(notion["client"], "search").mockResolvedValue(
         list([
-          dataSource("ds1", "db1", "Tasks"),
+          dataSource("ds1", "db1", "First source"),
           dataSource("ds2", "db1", "Archive"),
-          dataSource("ds3", "db2", "Nested", { type: "page_id" }),
-        ]) as never
+          dataSource("ds3", "db2", "Nested", {
+            type: "page_id",
+            page_id: "pg1",
+          }),
+        ])
       );
+      const retrieve = vi
+        .spyOn(notion["client"].databases, "retrieve")
+        .mockResolvedValue(database(["ds1", "ds2"], "Tasks"));
 
       await expect(notion.fetchRootPages()).resolves.toEqual([
         { type: "database", id: "db1", name: "Tasks", emoji: undefined },
       ]);
+      expect(retrieve).toHaveBeenCalledTimes(1);
     });
   });
 });
