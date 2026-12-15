@@ -1,16 +1,23 @@
 import { APIErrorCode, APIResponseError } from "@notionhq/client";
 import { NotionClient } from "./notion";
 
-const rateLimitError = (headers: Record<string, string> = {}) =>
+const apiError = (
+  code: APIErrorCode,
+  status: number,
+  headers: Record<string, string> = {}
+) =>
   new APIResponseError({
-    code: APIErrorCode.RateLimited,
-    status: 429,
-    message: "You have been rate limited. Please try again later.",
+    code,
+    status,
+    message: "Notion API error.",
     headers: new Headers(headers),
     rawBodyText: "",
     additional_data: undefined,
     request_id: undefined,
   });
+
+const rateLimitError = (headers: Record<string, string> = {}) =>
+  apiError(APIErrorCode.RateLimited, 429, headers);
 
 const list = <T>(results: T[]) => ({
   object: "list" as const,
@@ -20,17 +27,6 @@ const list = <T>(results: T[]) => ({
   has_more: false,
   next_cursor: null,
 });
-
-const notFoundError = () =>
-  new APIResponseError({
-    code: APIErrorCode.ObjectNotFound,
-    status: 404,
-    message: "Could not find data source.",
-    headers: new Headers(),
-    rawBodyText: "",
-    additional_data: undefined,
-    request_id: undefined,
-  });
 
 const titleOf = (name: string) => [{ plain_text: name }];
 
@@ -70,14 +66,7 @@ const database = (dataSourceIds: string[]) => ({
   data_sources: dataSourceIds.map((id) => ({ id, name: id })),
 });
 
-const emptySearch = {
-  object: "list" as const,
-  type: "page_or_data_source" as const,
-  page_or_data_source: {},
-  results: [],
-  has_more: false,
-  next_cursor: null,
-};
+const emptySearch = list([]);
 
 describe("NotionClient", () => {
   beforeEach(() => {
@@ -199,7 +188,7 @@ describe("NotionClient", () => {
       vi.spyOn(notion["client"].dataSources, "query").mockImplementation(
         (async ({ data_source_id }: { data_source_id: string }) => {
           if (data_source_id === "ds1") {
-            throw notFoundError();
+            throw apiError(APIErrorCode.ObjectNotFound, 404);
           }
           return list([row("p2", "Two")]);
         }) as never
