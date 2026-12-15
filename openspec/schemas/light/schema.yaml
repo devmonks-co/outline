@@ -1,0 +1,50 @@
+name: light
+version: 1
+description: 'Small behaviour change: short proposal, one delta spec, short task list. No design.'
+artifacts:
+  - id: proposal
+    generates: proposal.md
+    description: Why and what, in a few lines
+    template: proposal.md
+    instruction: |
+      At most 10 lines.
+      - **Why**: one sentence. Link the issue.
+      - **What Changes**: at most 3 bullets.
+      - **Capability**: the one spec folder this changes (an existing name from
+        openspec/specs/, or a new kebab-case name).
+      No impact section, no alternatives, no background.
+      Stop and use the spec-driven schema instead when the change needs a design decision,
+      touches more than one capability, adds a migration that rewrites data, or needs more
+      than 5 tasks.
+    requires: []
+  - id: specs
+    generates: specs/**/*.md
+    description: One delta spec. Its scenarios are the tests.
+    template: specs/spec.md
+    instruction: |
+      One file: specs/<capability>/spec.md. One requirement, 1 to 3 scenarios.
+      - Use `## ADDED Requirements`, or `## MODIFIED Requirements` with the whole updated
+        requirement copied from openspec/specs/<capability>/spec.md.
+      - `### Requirement: <name>`, then one SHALL sentence.
+      - `#### Scenario: <name>` (exactly 4 hashes) with **WHEN** and **THEN** lines.
+      Each scenario becomes exactly one test. Write no scenario you will not test.
+    requires:
+      - proposal
+  - id: tasks
+    generates: tasks.md
+    description: At most 5 checkbox tasks
+    template: tasks.md
+    instruction: |
+      At most 5 tasks, each `- [ ] 1.N <task>`. One task per scenario names the test file
+      that proves it. The last task is `openspec archive <change> -y`, done in the same
+      pull request so the spec update merges with the code.
+    requires:
+      - specs
+apply:
+  requires:
+    - tasks
+  tracks: tasks.md
+  instruction: |
+    Work through tasks.md in order and tick each task as it is done. Write each scenario's
+    test first and see it fail. Run only the tests you touched; the pull request check runs
+    the rest.
