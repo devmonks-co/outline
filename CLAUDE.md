@@ -18,7 +18,7 @@ this fork.
 
 **Fork-only files** (never in an upstream pull request): `CLAUDE.md`, `flow.conf`,
 `scripts/ci-report.sh`, `scripts/upstream-clean.sh`, `openspec/`, `.claude/agents`,
-`.claude/rules`, `.claude/commands`, `.claude/skills/openspec-*`,
+`.claude/rules`, `.claude/commands`, `.claude/settings.json`, `.claude/skills/openspec-*`,
 `.github/ISSUE_TEMPLATE/small-change.md`.
 
 ## Sending a fix upstream
