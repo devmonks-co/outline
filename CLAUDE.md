@@ -40,10 +40,10 @@ generically. Never name a customer's Notion pages, databases, people or counts.
 
 ```
 yarn install --immutable          # Node 26 (or 24/22, see package.json engines), yarn via corepack
-bash scripts/ci-report.sh light   # lint, types, client tests in the changed folders
+bash scripts/ci-report.sh light   # lint, types, app/shared tests in the changed folders
 bash scripts/ci-report.sh full    # light + throwaway Postgres/Redis on 55432/56379, migrate,
-                                  # server tests in the changed folders
-# Docs, OpenSpec and .claude changes run nothing; a dependency-only change runs lint and types.
+                                  # server and plugin tests in the changed folders
+# Docs, OpenSpec and .claude changes run nothing; a test-setup change runs that whole side.
 ```
 
 ## How work moves
