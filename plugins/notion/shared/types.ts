@@ -1,4 +1,4 @@
-import type { BlockObjectResponse } from "@notionhq/client";
+import type { BlockObjectResponse, PageObjectResponse } from "@notionhq/client";
 
 export enum PageType {
   Page = "page",
@@ -16,3 +16,6 @@ export type Page = {
 export type Block<T = BlockObjectResponse> = T & {
   children?: Block[];
 };
+
+/** A property value of a Notion page, as returned with the page. */
+export type PageProperty = PageObjectResponse["properties"][string];

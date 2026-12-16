@@ -31,14 +31,15 @@ import type {
   LinkPreviewBlockObjectResponse,
   SyncedBlockBlockObjectResponse,
   LinkToPageBlockObjectResponse,
+  DateResponse,
 } from "@notionhq/client";
-import { isArray } from "es-toolkit/compat";
+import { compact, isArray } from "es-toolkit/compat";
 import { NoticeTypes } from "@shared/editor/nodes/Notice";
 import type { ProsemirrorData, ProsemirrorDoc } from "@shared/types";
 import { MentionType } from "@shared/types";
 import type { ColorValue } from "@shared/utils/color";
 import Logger from "@server/logging/Logger";
-import type { Block } from "../../shared/types";
+import type { Block, PageProperty } from "../../shared/types";
 
 /** Notion colors and the palette color they import as. */
 const notionColors: Record<string, ColorValue> = {
@@ -57,6 +58,14 @@ export type NotionPage = PageObjectResponse & {
   children: Block[];
 };
 
+/** The properties of a page that are listed in its property table. */
+type PropertyEntries = [string, PageProperty][];
+
+const text = (value: string): ProsemirrorData => ({
+  type: "text",
+  text: value,
+});
+
 /** Convert Notion blocks to Outline data. */
 export class NotionConverter {
   /**
@@ -65,11 +74,210 @@ export class NotionConverter {
    */
   private static nodesWithoutBlockChildren = ["paragraph"];
 
+  /**
+   * Converts a Notion page to a document. A database row starts with a table
+   * of its property names and values.
+   *
+   * @param item the page with its blocks as children.
+   * @returns the document.
+   */
   public static page(item: NotionPage): ProsemirrorDoc {
+    const table = this.propertyTable(Object.entries(item.properties ?? {}));
+
     return {
       type: "doc",
-      content: this.mapChildren(item),
+      content: [...(table ? [table] : []), ...this.mapChildren(item)],
     };
+  }
+
+  /**
+   * Converts the value of one page property to the content of a table cell.
+   *
+   * @param property the property value, with relation and people lists complete.
+   * @returns the blocks of the value, empty when the property has no value.
+   */
+  public static propertyValue(property: PageProperty): ProsemirrorData[] {
+    if (property.type === "files") {
+      return property.files.map((file) => ({
+        type: "attachment",
+        attrs: {
+          href: "file" in file ? file.file.url : file.external.url,
+          title: file.name,
+        },
+      }));
+    }
+
+    const inline = this.propertyInline(property);
+    return inline.length ? [{ type: "paragraph", content: inline }] : [];
+  }
+
+  /**
+   * Builds the table of property names and values of a row.
+   *
+   * @param properties the properties of the page by name.
+   * @returns the table, or undefined when no property other than the title has a value.
+   */
+  private static propertyTable(properties: PropertyEntries) {
+    const rows = properties.flatMap(([name, property]) => {
+      if (property.type === "title") {
+        return [];
+      }
+
+      const value = this.propertyValue(property);
+      if (!value.length) {
+        return [];
+      }
+
+      return [
+        {
+          type: "tr",
+          content: [
+            {
+              type: "th",
+              content: [{ type: "paragraph", content: [text(name)] }],
+            },
+            { type: "td", content: value },
+          ],
+        },
+      ];
+    });
+
+    return rows.length ? { type: "table", content: rows } : undefined;
+  }
+
+  private static plain(value: string | number | null | undefined) {
+    return value === null || value === undefined || value === ""
+      ? []
+      : [text(String(value))];
+  }
+
+  private static nameOf(person: { id: string }) {
+    return "name" in person && typeof person.name === "string"
+      ? person.name
+      : undefined;
+  }
+
+  private static list(items: ProsemirrorData[][]) {
+    return items
+      .filter((item) => item.length)
+      .flatMap((item, index) => (index ? [text(", "), ...item] : item));
+  }
+
+  private static link(label: string | null, hrefPrefix = "") {
+    return label
+      ? [
+          {
+            ...text(label),
+            marks: [{ type: "link", attrs: { href: hrefPrefix + label } }],
+          },
+        ]
+      : [];
+  }
+
+  private static date(date: DateResponse | null) {
+    return this.plain(
+      date && (date.end ? `${date.start} → ${date.end}` : date.start)
+    );
+  }
+
+  private static formula(
+    formula: Extract<PageProperty, { type: "formula" }>["formula"]
+  ) {
+    switch (formula.type) {
+      case "string":
+        return this.plain(formula.string);
+      case "number":
+        return this.plain(formula.number);
+      case "boolean":
+        return formula.boolean === null
+          ? []
+          : this.plain(formula.boolean ? "Yes" : "No");
+      case "date":
+        return this.date(formula.date);
+      default:
+        return [];
+    }
+  }
+
+  private static rollup(
+    rollup: Extract<PageProperty, { type: "rollup" }>["rollup"]
+  ) {
+    switch (rollup.type) {
+      case "number":
+        return this.plain(rollup.number);
+      case "date":
+        return this.date(rollup.date);
+      case "array":
+        return this.list(
+          rollup.array.map((item) => this.propertyInline({ ...item, id: "" }))
+        );
+      default:
+        return [];
+    }
+  }
+
+  private static propertyInline(property: PageProperty): ProsemirrorData[] {
+    switch (property.type) {
+      case "title":
+        return compact(property.title.map(this.rich_text));
+      case "rich_text":
+        return compact(property.rich_text.map(this.rich_text));
+      case "number":
+        return this.plain(property.number);
+      case "select":
+        return this.plain(property.select?.name);
+      case "status":
+        return this.plain(property.status?.name);
+      case "multi_select":
+        return this.list(property.multi_select.map((o) => this.plain(o.name)));
+      case "date":
+        return this.date(property.date);
+      case "checkbox":
+        return this.plain(property.checkbox ? "Yes" : "No");
+      case "url":
+        return this.link(property.url);
+      case "email":
+        return this.link(property.email, "mailto:");
+      case "phone_number":
+        return this.plain(property.phone_number);
+      case "people":
+        return this.list(
+          property.people.map((person) => this.plain(this.nameOf(person)))
+        );
+      case "created_by":
+        return this.plain(this.nameOf(property.created_by));
+      case "last_edited_by":
+        return this.plain(this.nameOf(property.last_edited_by));
+      case "created_time":
+        return this.plain(property.created_time);
+      case "last_edited_time":
+        return this.plain(property.last_edited_time);
+      case "unique_id":
+        return this.plain(
+          property.unique_id.number === null
+            ? undefined
+            : `${property.unique_id.prefix ? `${property.unique_id.prefix}-` : ""}${property.unique_id.number}`
+        );
+      case "relation":
+        return this.list(
+          property.relation.map(({ id }) => [
+            {
+              type: "mention",
+              attrs: {
+                type: MentionType.Document,
+                label: "Page",
+                modelId: id,
+              },
+            },
+          ])
+        );
+      case "formula":
+        return this.formula(property.formula);
+      case "rollup":
+        return this.rollup(property.rollup);
+      default:
+        return [];
+    }
   }
 
   private static mapChildren(item: Block | NotionPage) {
@@ -389,13 +597,13 @@ export class NotionConverter {
       return {
         type: "text",
         text: item.text.content,
-        marks: [
+        marks: compact([
           ...mapAttrs(),
           NotionConverter.colorMark(item.annotations.color),
           ...(item.text.link
             ? [{ type: "link", attrs: { href: item.text.link.url } }]
             : []),
-        ].filter(Boolean),
+        ]),
       };
     }
 

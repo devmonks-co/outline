@@ -15,6 +15,7 @@ import type {
   DatabaseObjectResponse,
   DataSourceObjectResponse,
   PageObjectResponse,
+  PropertyItemObjectResponse,
   RichTextItemResponse,
 } from "@notionhq/client";
 import { RateLimit } from "async-sema";
@@ -27,7 +28,7 @@ import { isUrl } from "@shared/utils/urls";
 import { CollectionValidation, DocumentValidation } from "@shared/validations";
 import Logger from "@server/logging/Logger";
 import { NotionUtils } from "../shared/NotionUtils";
-import type { Block, Page } from "../shared/types";
+import type { Block, Page, PageProperty } from "../shared/types";
 import { PageType } from "../shared/types";
 import env from "./env";
 
@@ -37,7 +38,11 @@ type PageInfo = {
   author?: string;
   createdAt?: Date;
   updatedAt?: Date;
+  properties: Record<string, PageProperty>;
 };
+
+/** The most items of a relation or people property that a page response holds. */
+const maxInlinePropertyItems = 25;
 
 const Credentials = Buffer.from(
   `${env.NOTION_CLIENT_ID}:${env.NOTION_CLIENT_SECRET}`
@@ -462,8 +467,10 @@ export class NotionClient {
     )) as PageObjectResponse;
 
     const author = await this.fetchUsername(page.created_by.id);
+    const properties = await this.fetchFullProperties(page);
 
     return {
+      properties,
       title: this.parseTitle(page, {
         maxLength: titleMaxLength,
       }),
@@ -476,10 +483,87 @@ export class NotionClient {
     };
   }
 
+  /**
+   * Returns the properties of a page, reading relation and people properties
+   * in full when the page response may hold only part of their items.
+   *
+   * @param page the page as returned by `pages.retrieve`.
+   * @returns the properties of the page by name.
+   */
+  private async fetchFullProperties(page: PageObjectResponse) {
+    const properties: Record<string, PageProperty> = {};
+
+    for (const [name, property] of Object.entries(page.properties)) {
+      if (
+        property.type === "relation" &&
+        property.relation.length >= maxInlinePropertyItems
+      ) {
+        const items = await this.fetchPropertyItems(page.id, property.id);
+        properties[name] = {
+          ...property,
+          relation: items.flatMap((item) =>
+            item.type === "relation" ? [item.relation] : []
+          ),
+        };
+      } else if (
+        property.type === "people" &&
+        property.people.length >= maxInlinePropertyItems
+      ) {
+        const items = await this.fetchPropertyItems(page.id, property.id);
+        properties[name] = {
+          ...property,
+          people: items.flatMap((item) =>
+            item.type === "people" ? [item.people] : []
+          ),
+        };
+      } else {
+        properties[name] = property;
+      }
+    }
+
+    return properties;
+  }
+
+  /**
+   * Reads all items of a page property with `pages.properties.retrieve`.
+   *
+   * @param pageId the ID of the page.
+   * @param propertyId the ID of the property.
+   * @returns the items of the property.
+   */
+  private async fetchPropertyItems(pageId: string, propertyId: string) {
+    const items: PropertyItemObjectResponse[] = [];
+
+    let cursor: string | undefined;
+    let hasMore = true;
+
+    while (hasMore) {
+      const response = await this.fetchWithRetry(() =>
+        this.client.pages.properties.retrieve({
+          page_id: pageId,
+          property_id: propertyId,
+          start_cursor: cursor,
+          page_size: this.pageSize,
+        })
+      );
+
+      if (response.object !== "list") {
+        items.push(response);
+        break;
+      }
+
+      items.push(...response.results);
+      hasMore = response.has_more;
+      cursor = response.next_cursor ?? undefined;
+    }
+
+    return items;
+  }
+
   private async fetchDatabaseInfo(
     databaseId: string,
     { titleMaxLength }: { titleMaxLength: number }
-  ): Promise<PageInfo & { dataSourceIds: string[] }> {
+  ): Promise<Omit<PageInfo, "properties"> & { dataSourceIds: string[] }> {
     const database = await this.fetchWithRetry(() =>
       this.client.databases.retrieve({
         database_id: databaseId,

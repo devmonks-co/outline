@@ -167,7 +167,7 @@ export default class NotionAPIImportTask extends APIImportTask<IntegrationServic
         };
       }
 
-      const { blocks, emoji, ...pageInfo } = await client.fetchPage(
+      const { blocks, emoji, properties, ...pageInfo } = await client.fetchPage(
         item.externalId,
         { titleMaxLength }
       );
@@ -176,7 +176,10 @@ export default class NotionAPIImportTask extends APIImportTask<IntegrationServic
         ...pageInfo,
         icon: emoji,
         externalId: item.externalId,
-        content: NotionConverter.page({ children: blocks } as NotionPage),
+        content: NotionConverter.page({
+          children: blocks,
+          properties,
+        } as NotionPage),
         rootExternalId,
         children: this.parseChildPages(blocks),
       };
