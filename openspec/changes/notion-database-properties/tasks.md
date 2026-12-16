@@ -12,6 +12,6 @@
 
 ## 3. Database documents
 
-- [ ] 3.1 Query data sources for all properties; build the overview table (title first, union of
+- [x] 3.1 Query data sources for all properties; build the overview table (title first, union of
       columns across data sources) as the database document's content
-- [ ] 3.2 Tests: one per overview scenario
+- [x] 3.2 Tests: one per overview scenario

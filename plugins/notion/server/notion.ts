@@ -20,7 +20,7 @@ import type {
 } from "@notionhq/client";
 import { RateLimit } from "async-sema";
 import emojiRegex from "emoji-regex";
-import { compact, truncate } from "es-toolkit/compat";
+import { truncate } from "es-toolkit/compat";
 import { z } from "zod";
 import { Minute, Second } from "@shared/utils/time";
 import { sleep } from "@shared/utils/timers";
@@ -28,7 +28,13 @@ import { isUrl } from "@shared/utils/urls";
 import { CollectionValidation, DocumentValidation } from "@shared/validations";
 import Logger from "@server/logging/Logger";
 import { NotionUtils } from "../shared/NotionUtils";
-import type { Block, Page, PageProperty } from "../shared/types";
+import type {
+  Block,
+  DatabaseRow,
+  DatabaseTable,
+  Page,
+  PageProperty,
+} from "../shared/types";
 import { PageType } from "../shared/types";
 import env from "./env";
 
@@ -344,11 +350,22 @@ export class NotionClient {
     );
 
     // Rows of all data sources go under the one database, in data source order.
-    const pages: Page[] = [];
+    const table: DatabaseTable = { titleColumn: "", columns: [], rows: [] };
     for (const dataSourceId of dataSourceIds) {
-      pages.push(...(await this.queryDataSource(dataSourceId)));
+      const dataSource = await this.queryDataSource(dataSourceId);
+
+      table.titleColumn ||= dataSource.titleColumn;
+      table.columns.push(
+        ...dataSource.columns.filter((name) => !table.columns.includes(name))
+      );
+      table.rows.push(...dataSource.rows);
     }
-    return { ...databaseInfo, pages };
+
+    return {
+      ...databaseInfo,
+      pages: table.rows.map((row) => row.page),
+      table,
+    };
   }
 
   private async fetchBlockChildren(blockId: string) {
@@ -401,40 +418,53 @@ export class NotionClient {
   }
 
   private async queryDataSource(dataSourceId: string) {
-    const pages: Page[] = [];
+    const rows: DatabaseRow[] = [];
+    let titleColumn = "";
+    const columns: string[] = [];
 
     let cursor: string | undefined;
     let hasMore = true;
 
     try {
+      const schema = await this.fetchWithRetry(() =>
+        this.client.dataSources.retrieve({ data_source_id: dataSourceId })
+      );
+      if (isFullDataSource(schema)) {
+        for (const [name, property] of Object.entries(schema.properties)) {
+          if (property.type === "title") {
+            titleColumn ||= name;
+          } else {
+            columns.push(name);
+          }
+        }
+      }
+
       while (hasMore) {
         const response = await this.fetchWithRetry(() =>
           this.client.dataSources.query({
             data_source_id: dataSourceId,
-            filter_properties: ["title"],
             start_cursor: cursor,
             page_size: this.pageSize,
           })
         );
 
-        const pagesFromRes = compact(
-          response.results.map<Page | undefined>((item) => {
-            if (!isFullPage(item)) {
-              return;
-            }
+        for (const item of response.results) {
+          if (!isFullPage(item)) {
+            continue;
+          }
 
-            return {
+          rows.push({
+            page: {
               type: PageType.Page,
               id: item.id,
               name: this.parseTitle(item, {
                 maxLength: DocumentValidation.maxTitleLength,
               }),
               emoji: this.parseEmoji(item),
-            };
-          })
-        );
-
-        pages.push(...pagesFromRes);
+            },
+            properties: await this.fetchFullProperties(item),
+          });
+        }
 
         hasMore = response.has_more;
         cursor = response.next_cursor ?? undefined;
@@ -448,12 +478,12 @@ export class NotionClient {
         Logger.warn(
           `Skipping Notion data source query for ${dataSourceId} - Error code: ${error.code}`
         );
-        return [];
+        return { titleColumn: "", columns: [], rows: [] };
       }
       throw error;
     }
 
-    return pages;
+    return { titleColumn, columns, rows };
   }
 
   private async fetchPageInfo(
