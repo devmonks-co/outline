@@ -287,4 +287,74 @@ describe("NotionClient", () => {
       expect(retrieve).toHaveBeenCalledTimes(1);
     });
   });
+
+  describe("row properties", () => {
+    beforeEach(() => {
+      vi.useRealTimers();
+    });
+
+    it("should read relation properties with more than 25 items in full", async () => {
+      const notion = new NotionClient("token", { window: 1, limit: 1000 });
+      const ids = Array.from({ length: 30 }, (_, i) => `r${i}`);
+      const page: PageObjectResponse = {
+        ...row("p1", "One"),
+        properties: {
+          Name: { id: "title", type: "title", title: titleOf("One") },
+          Related: {
+            id: "rel",
+            type: "relation",
+            relation: ids.slice(0, 25).map((id) => ({ id })),
+          },
+          Done: { id: "chk", type: "checkbox", checkbox: true },
+        },
+      };
+      vi.spyOn(notion["client"].pages, "retrieve").mockResolvedValue(page);
+      vi.spyOn(notion["client"].users, "retrieve").mockResolvedValue({
+        object: "user",
+        type: "person",
+        id: "u1",
+        name: "Author",
+        avatar_url: null,
+        person: {},
+      });
+      vi.spyOn(notion["client"].blocks.children, "list").mockResolvedValue({
+        object: "list",
+        type: "block",
+        block: {},
+        results: [],
+        has_more: false,
+        next_cursor: null,
+      });
+      const retrieve = vi
+        .spyOn(notion["client"].pages.properties, "retrieve")
+        .mockImplementation(async ({ start_cursor }) => ({
+          object: "list",
+          type: "property_item",
+          property_item: {
+            id: "rel",
+            type: "relation",
+            relation: {},
+            next_url: null,
+          },
+          results: (start_cursor ? ids.slice(25) : ids.slice(0, 25)).map(
+            (id) => ({
+              object: "property_item",
+              id: "rel",
+              type: "relation",
+              relation: { id },
+            })
+          ),
+          has_more: !start_cursor,
+          next_cursor: start_cursor ? null : "next",
+        }));
+
+      const result = await notion.fetchPage("p1", { titleMaxLength: 100 });
+
+      expect(retrieve).toHaveBeenCalledTimes(2);
+      expect(result.properties.Related).toMatchObject({
+        relation: ids.map((id) => ({ id })),
+      });
+      expect(result.properties.Done).toEqual(page.properties.Done);
+    });
+  });
 });

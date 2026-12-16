@@ -20,6 +20,7 @@ const childPage = (id: string) =>
 const mockFetchPage = (blocks: Block[]) =>
   vi.spyOn(NotionClient.prototype, "fetchPage").mockResolvedValue({
     title: "Page",
+    properties: {},
     blocks,
   });
 
@@ -110,7 +111,7 @@ describe("NotionAPIImportTask", () => {
         }
         await new Promise((resolve) => setTimeout(resolve, 50));
         slowSettled = true;
-        return { title: "Page", blocks: [] };
+        return { title: "Page", properties: {}, blocks: [] };
       }
     );
 
