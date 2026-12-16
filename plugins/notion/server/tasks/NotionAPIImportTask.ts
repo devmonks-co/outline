@@ -146,7 +146,7 @@ export default class NotionAPIImportTask extends APIImportTask<IntegrationServic
         : DocumentValidation.maxTitleLength;
 
     try {
-      // Convert Notion database to an empty page with "pages in database" as its children.
+      // Convert Notion database to a page holding the overview table, with "pages in database" as its children.
       if (item.type === PageType.Database) {
         const { pages, table, emoji, ...databaseInfo } =
           await client.fetchDatabase(item.externalId, { titleMaxLength });
