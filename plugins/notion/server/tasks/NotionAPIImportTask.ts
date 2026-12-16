@@ -1,8 +1,7 @@
 import { APIResponseError, APIErrorCode } from "@notionhq/client";
 import { uniqBy } from "es-toolkit/compat";
 import type { ImportTaskInput, ImportTaskOutput } from "@shared/schema";
-import type { IntegrationService, ProsemirrorDoc } from "@shared/types";
-import { ProsemirrorDataHelper } from "@shared/utils/ProsemirrorDataHelper";
+import type { IntegrationService } from "@shared/types";
 import { CollectionValidation, DocumentValidation } from "@shared/validations";
 import Logger from "@server/logging/Logger";
 import { Integration } from "@server/models";
@@ -26,7 +25,6 @@ export default class NotionAPIImportTask extends APIImportTask<IntegrationServic
   private skippableErrorMessages = [
     "Database retrievals do not support linked databases",
     "does not contain any data sources accessible by this API bot", // error msg for linked database views,
-    "Databases with multiple data sources are not supported in this API version", // https://github.com/outline/outline/issues/11573#issuecomment-3993691460
   ];
 
   /**
@@ -148,18 +146,16 @@ export default class NotionAPIImportTask extends APIImportTask<IntegrationServic
         : DocumentValidation.maxTitleLength;
 
     try {
-      // Convert Notion database to an empty page with "pages in database" as its children.
+      // Convert Notion database to a page holding the overview table, with "pages in database" as its children.
       if (item.type === PageType.Database) {
-        const { pages, emoji, ...databaseInfo } = await client.fetchDatabase(
-          item.externalId,
-          { titleMaxLength }
-        );
+        const { pages, table, emoji, ...databaseInfo } =
+          await client.fetchDatabase(item.externalId, { titleMaxLength });
 
         return {
           ...databaseInfo,
           icon: emoji,
           externalId: item.externalId,
-          content: ProsemirrorDataHelper.getEmpty() as ProsemirrorDoc,
+          content: NotionConverter.database(table),
           rootExternalId,
           children: pages.map((page) => ({
             type: page.type,
@@ -168,7 +164,7 @@ export default class NotionAPIImportTask extends APIImportTask<IntegrationServic
         };
       }
 
-      const { blocks, emoji, ...pageInfo } = await client.fetchPage(
+      const { blocks, emoji, properties, ...pageInfo } = await client.fetchPage(
         item.externalId,
         { titleMaxLength }
       );
@@ -177,7 +173,10 @@ export default class NotionAPIImportTask extends APIImportTask<IntegrationServic
         ...pageInfo,
         icon: emoji,
         externalId: item.externalId,
-        content: NotionConverter.page({ children: blocks } as NotionPage),
+        content: NotionConverter.page({
+          children: blocks,
+          properties,
+        } as NotionPage),
         rootExternalId,
         children: this.parseChildPages(blocks),
       };

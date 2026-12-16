@@ -2,8 +2,10 @@ import {
   APIErrorCode,
   APIResponseError,
   Client,
+  isFullDatabase,
+  isFullDataSource,
   isFullPage,
-  isFullPageOrDatabase,
+  isFullPageOrDataSource,
   isFullUser,
   RequestTimeoutError,
   UnknownHTTPResponseError,
@@ -11,13 +13,14 @@ import {
 import type {
   BlockObjectResponse,
   DatabaseObjectResponse,
+  DataSourceObjectResponse,
   PageObjectResponse,
+  PropertyItemObjectResponse,
   RichTextItemResponse,
-} from "@notionhq/client/build/src/api-endpoints";
+} from "@notionhq/client";
 import { RateLimit } from "async-sema";
 import emojiRegex from "emoji-regex";
-import { compact, truncate } from "es-toolkit/compat";
-import { Headers } from "node-fetch";
+import { truncate } from "es-toolkit/compat";
 import { z } from "zod";
 import { Minute, Second } from "@shared/utils/time";
 import { sleep } from "@shared/utils/timers";
@@ -25,7 +28,13 @@ import { isUrl } from "@shared/utils/urls";
 import { CollectionValidation, DocumentValidation } from "@shared/validations";
 import Logger from "@server/logging/Logger";
 import { NotionUtils } from "../shared/NotionUtils";
-import type { Block, Page } from "../shared/types";
+import type {
+  Block,
+  DatabaseRow,
+  DatabaseTable,
+  Page,
+  PageProperty,
+} from "../shared/types";
 import { PageType } from "../shared/types";
 import env from "./env";
 
@@ -35,7 +44,11 @@ type PageInfo = {
   author?: string;
   createdAt?: Date;
   updatedAt?: Date;
+  properties: Record<string, PageProperty>;
 };
+
+/** The most items of a relation or people property that a page response holds. */
+const maxInlinePropertyItems = 25;
 
 const Credentials = Buffer.from(
   `${env.NOTION_CLIENT_ID}:${env.NOTION_CLIENT_SECRET}`
@@ -84,6 +97,8 @@ export class NotionClient {
   ) {
     this.client = new Client({
       auth: accessToken,
+      // Retries are handled by fetchWithRetry, which shares one pause across requests.
+      retry: false,
     });
     this.limiter = RateLimit(rateLimit.limit, {
       timeUnit: rateLimit.window,
@@ -247,6 +262,7 @@ export class NotionClient {
 
   async fetchRootPages() {
     const pages: Page[] = [];
+    const databases = new Map<string, Page>();
 
     let cursor: string | undefined;
     let hasMore = true;
@@ -260,24 +276,56 @@ export class NotionClient {
       );
 
       response.results.forEach((item) => {
-        if (!isFullPageOrDatabase(item)) {
+        if (!isFullPageOrDataSource(item)) {
           return;
         }
 
-        if (item.parent.type === "workspace") {
-          pages.push({
-            type: item.object === "page" ? PageType.Page : PageType.Database,
-            id: item.id,
+        if (item.object === "page") {
+          if (item.parent.type === "workspace") {
+            pages.push({
+              type: PageType.Page,
+              id: item.id,
+              name: this.parseTitle(item, {
+                maxLength: CollectionValidation.maxNameLength,
+              }),
+              emoji: this.parseEmoji(item),
+            });
+          }
+          return;
+        }
+
+        // A database with several data sources is returned once per data source.
+        if (
+          item.database_parent.type === "workspace" &&
+          !databases.has(item.parent.database_id)
+        ) {
+          const database: Page = {
+            type: PageType.Database,
+            id: item.parent.database_id,
             name: this.parseTitle(item, {
               maxLength: CollectionValidation.maxNameLength,
             }),
             emoji: this.parseEmoji(item),
-          });
+          };
+          databases.set(database.id, database);
+          pages.push(database);
         }
       });
 
       hasMore = response.has_more;
       cursor = response.next_cursor ?? undefined;
+    }
+
+    // A data source search result carries the data source title, not the database title.
+    for (const database of databases.values()) {
+      const result = await this.fetchWithRetry(() =>
+        this.client.databases.retrieve({ database_id: database.id })
+      );
+      if (isFullDatabase(result)) {
+        database.name = this.parseTitle(result, {
+          maxLength: CollectionValidation.maxNameLength,
+        });
+      }
     }
 
     return pages;
@@ -296,11 +344,28 @@ export class NotionClient {
     databaseId: string,
     { titleMaxLength }: { titleMaxLength: number }
   ) {
-    const databaseInfo = await this.fetchDatabaseInfo(databaseId, {
-      titleMaxLength,
-    });
-    const pages = await this.queryDatabase(databaseId);
-    return { ...databaseInfo, pages };
+    const { dataSourceIds, ...databaseInfo } = await this.fetchDatabaseInfo(
+      databaseId,
+      { titleMaxLength }
+    );
+
+    // Rows of all data sources go under the one database, in data source order.
+    const table: DatabaseTable = { titleColumn: "", columns: [], rows: [] };
+    for (const dataSourceId of dataSourceIds) {
+      const dataSource = await this.queryDataSource(dataSourceId);
+
+      table.titleColumn ||= dataSource.titleColumn;
+      table.columns.push(
+        ...dataSource.columns.filter((name) => !table.columns.includes(name))
+      );
+      table.rows.push(...dataSource.rows);
+    }
+
+    return {
+      ...databaseInfo,
+      pages: table.rows.map((row) => row.page),
+      table,
+    };
   }
 
   private async fetchBlockChildren(blockId: string) {
@@ -352,41 +417,54 @@ export class NotionClient {
     return blocks;
   }
 
-  private async queryDatabase(databaseId: string) {
-    const pages: Page[] = [];
+  private async queryDataSource(dataSourceId: string) {
+    const rows: DatabaseRow[] = [];
+    let titleColumn = "";
+    const columns: string[] = [];
 
     let cursor: string | undefined;
     let hasMore = true;
 
     try {
+      const schema = await this.fetchWithRetry(() =>
+        this.client.dataSources.retrieve({ data_source_id: dataSourceId })
+      );
+      if (isFullDataSource(schema)) {
+        for (const [name, property] of Object.entries(schema.properties)) {
+          if (property.type === "title") {
+            titleColumn ||= name;
+          } else {
+            columns.push(name);
+          }
+        }
+      }
+
       while (hasMore) {
         const response = await this.fetchWithRetry(() =>
-          this.client.databases.query({
-            database_id: databaseId,
-            filter_properties: ["title"],
+          this.client.dataSources.query({
+            data_source_id: dataSourceId,
             start_cursor: cursor,
             page_size: this.pageSize,
           })
         );
 
-        const pagesFromRes = compact(
-          response.results.map<Page | undefined>((item) => {
-            if (!isFullPage(item)) {
-              return;
-            }
+        for (const item of response.results) {
+          if (!isFullPage(item)) {
+            continue;
+          }
 
-            return {
+          rows.push({
+            page: {
               type: PageType.Page,
               id: item.id,
               name: this.parseTitle(item, {
                 maxLength: DocumentValidation.maxTitleLength,
               }),
               emoji: this.parseEmoji(item),
-            };
-          })
-        );
-
-        pages.push(...pagesFromRes);
+            },
+            properties: await this.fetchFullProperties(item),
+          });
+        }
 
         hasMore = response.has_more;
         cursor = response.next_cursor ?? undefined;
@@ -398,14 +476,14 @@ export class NotionClient {
           error.code === APIErrorCode.Unauthorized)
       ) {
         Logger.warn(
-          `Skipping Notion database query for ${databaseId} - Error code: ${error.code}`
+          `Skipping Notion data source query for ${dataSourceId} - Error code: ${error.code}`
         );
-        return [];
+        return { titleColumn: "", columns: [], rows: [] };
       }
       throw error;
     }
 
-    return pages;
+    return { titleColumn, columns, rows };
   }
 
   private async fetchPageInfo(
@@ -419,8 +497,10 @@ export class NotionClient {
     )) as PageObjectResponse;
 
     const author = await this.fetchUsername(page.created_by.id);
+    const properties = await this.fetchFullProperties(page);
 
     return {
+      properties,
       title: this.parseTitle(page, {
         maxLength: titleMaxLength,
       }),
@@ -433,19 +513,117 @@ export class NotionClient {
     };
   }
 
+  /**
+   * Returns the properties of a page, reading relation and people properties
+   * in full when the page response may hold only part of their items.
+   *
+   * @param page the page as returned by `pages.retrieve`.
+   * @returns the properties of the page by name.
+   */
+  private async fetchFullProperties(page: PageObjectResponse) {
+    const properties: Record<string, PageProperty> = {};
+
+    for (const [name, property] of Object.entries(page.properties)) {
+      const isTruncated =
+        (property.type === "relation" &&
+          property.relation.length >= maxInlinePropertyItems) ||
+        (property.type === "people" &&
+          property.people.length >= maxInlinePropertyItems);
+      const items = isTruncated
+        ? await this.fetchPropertyItems(page.id, property.id)
+        : undefined;
+
+      if (!items) {
+        properties[name] = property;
+      } else if (property.type === "relation") {
+        properties[name] = {
+          ...property,
+          relation: items.flatMap((item) =>
+            item.type === "relation" ? [item.relation] : []
+          ),
+        };
+      } else if (property.type === "people") {
+        properties[name] = {
+          ...property,
+          people: items.flatMap((item) =>
+            item.type === "people" ? [item.people] : []
+          ),
+        };
+      }
+    }
+
+    return properties;
+  }
+
+  /**
+   * Reads all items of a page property with `pages.properties.retrieve`.
+   *
+   * @param pageId the ID of the page.
+   * @param propertyId the ID of the property.
+   * @returns the items of the property, or undefined when it cannot be read.
+   */
+  private async fetchPropertyItems(pageId: string, propertyId: string) {
+    const items: PropertyItemObjectResponse[] = [];
+
+    let cursor: string | undefined;
+    let hasMore = true;
+
+    try {
+      while (hasMore) {
+        const response = await this.fetchWithRetry(() =>
+          this.client.pages.properties.retrieve({
+            page_id: pageId,
+            property_id: propertyId,
+            start_cursor: cursor,
+            page_size: this.pageSize,
+          })
+        );
+
+        if (response.object !== "list") {
+          items.push(response);
+          break;
+        }
+
+        items.push(...response.results);
+        hasMore = response.has_more;
+        cursor = response.next_cursor ?? undefined;
+      }
+    } catch (error) {
+      if (
+        error instanceof APIResponseError &&
+        (error.code === APIErrorCode.ObjectNotFound ||
+          error.code === APIErrorCode.Unauthorized)
+      ) {
+        Logger.warn(
+          `Keeping inline Notion property values for ${pageId} - Error code: ${error.code}`
+        );
+        return undefined;
+      }
+      throw error;
+    }
+
+    return items;
+  }
+
   private async fetchDatabaseInfo(
     databaseId: string,
     { titleMaxLength }: { titleMaxLength: number }
-  ): Promise<PageInfo> {
-    const database = (await this.fetchWithRetry(() =>
+  ): Promise<Omit<PageInfo, "properties"> & { dataSourceIds: string[] }> {
+    const database = await this.fetchWithRetry(() =>
       this.client.databases.retrieve({
         database_id: databaseId,
       })
-    )) as DatabaseObjectResponse;
+    );
 
-    const author = await this.fetchUsername(database.created_by.id);
+    if (!isFullDatabase(database)) {
+      throw new Error(`Notion database ${databaseId} is not accessible`);
+    }
+
+    const dataSourceIds = database.data_sources.map(({ id }) => id);
+    const author = await this.fetchDatabaseAuthor(dataSourceIds[0]);
 
     return {
+      dataSourceIds,
       title: this.parseTitle(database, {
         maxLength: titleMaxLength,
       }),
@@ -458,6 +636,40 @@ export class NotionClient {
         ? undefined
         : new Date(database.last_edited_time),
     };
+  }
+
+  /**
+   * Reads the creator of a database from its first data source, as the
+   * database object itself no longer carries one.
+   *
+   * @param dataSourceId the ID of the first data source of the database.
+   * @returns the name of the creator, if known.
+   */
+  private async fetchDatabaseAuthor(dataSourceId: string | undefined) {
+    if (!dataSourceId) {
+      return undefined;
+    }
+
+    try {
+      const dataSource = await this.fetchWithRetry(() =>
+        this.client.dataSources.retrieve({ data_source_id: dataSourceId })
+      );
+      return isFullDataSource(dataSource)
+        ? await this.fetchUsername(dataSource.created_by.id)
+        : undefined;
+    } catch (error) {
+      if (
+        error instanceof APIResponseError &&
+        (error.code === APIErrorCode.ObjectNotFound ||
+          error.code === APIErrorCode.Unauthorized)
+      ) {
+        Logger.warn(
+          `Skipping Notion database author for data source ${dataSourceId} - Error code: ${error.code}`
+        );
+        return undefined;
+      }
+      throw error;
+    }
   }
 
   private async fetchUsername(userId: string) {
@@ -490,7 +702,10 @@ export class NotionClient {
   }
 
   private parseTitle(
-    item: PageObjectResponse | DatabaseObjectResponse,
+    item:
+      | PageObjectResponse
+      | DatabaseObjectResponse
+      | DataSourceObjectResponse,
     {
       maxLength = DocumentValidation.maxTitleLength,
     }: { maxLength?: number } = {}
@@ -512,7 +727,9 @@ export class NotionClient {
     return truncate(title, { length: maxLength });
   }
 
-  private parseEmoji(item: PageObjectResponse | DatabaseObjectResponse) {
+  private parseEmoji(
+    item: PageObjectResponse | DatabaseObjectResponse | DataSourceObjectResponse
+  ) {
     // Other icon types return a url to download from, which we don't support.
     return item.icon?.type === "emoji" ? item.icon.emoji : undefined;
   }
