@@ -524,30 +524,31 @@ export class NotionClient {
     const properties: Record<string, PageProperty> = {};
 
     for (const [name, property] of Object.entries(page.properties)) {
-      if (
-        property.type === "relation" &&
-        property.relation.length >= maxInlinePropertyItems
-      ) {
-        const items = await this.fetchPropertyItems(page.id, property.id);
+      const isTruncated =
+        (property.type === "relation" &&
+          property.relation.length >= maxInlinePropertyItems) ||
+        (property.type === "people" &&
+          property.people.length >= maxInlinePropertyItems);
+      const items = isTruncated
+        ? await this.fetchPropertyItems(page.id, property.id)
+        : undefined;
+
+      if (!items) {
+        properties[name] = property;
+      } else if (property.type === "relation") {
         properties[name] = {
           ...property,
           relation: items.flatMap((item) =>
             item.type === "relation" ? [item.relation] : []
           ),
         };
-      } else if (
-        property.type === "people" &&
-        property.people.length >= maxInlinePropertyItems
-      ) {
-        const items = await this.fetchPropertyItems(page.id, property.id);
+      } else if (property.type === "people") {
         properties[name] = {
           ...property,
           people: items.flatMap((item) =>
             item.type === "people" ? [item.people] : []
           ),
         };
-      } else {
-        properties[name] = property;
       }
     }
 
@@ -559,7 +560,7 @@ export class NotionClient {
    *
    * @param pageId the ID of the page.
    * @param propertyId the ID of the property.
-   * @returns the items of the property.
+   * @returns the items of the property, or undefined when it cannot be read.
    */
   private async fetchPropertyItems(pageId: string, propertyId: string) {
     const items: PropertyItemObjectResponse[] = [];
@@ -567,24 +568,38 @@ export class NotionClient {
     let cursor: string | undefined;
     let hasMore = true;
 
-    while (hasMore) {
-      const response = await this.fetchWithRetry(() =>
-        this.client.pages.properties.retrieve({
-          page_id: pageId,
-          property_id: propertyId,
-          start_cursor: cursor,
-          page_size: this.pageSize,
-        })
-      );
+    try {
+      while (hasMore) {
+        const response = await this.fetchWithRetry(() =>
+          this.client.pages.properties.retrieve({
+            page_id: pageId,
+            property_id: propertyId,
+            start_cursor: cursor,
+            page_size: this.pageSize,
+          })
+        );
 
-      if (response.object !== "list") {
-        items.push(response);
-        break;
+        if (response.object !== "list") {
+          items.push(response);
+          break;
+        }
+
+        items.push(...response.results);
+        hasMore = response.has_more;
+        cursor = response.next_cursor ?? undefined;
       }
-
-      items.push(...response.results);
-      hasMore = response.has_more;
-      cursor = response.next_cursor ?? undefined;
+    } catch (error) {
+      if (
+        error instanceof APIResponseError &&
+        (error.code === APIErrorCode.ObjectNotFound ||
+          error.code === APIErrorCode.Unauthorized)
+      ) {
+        Logger.warn(
+          `Keeping inline Notion property values for ${pageId} - Error code: ${error.code}`
+        );
+        return undefined;
+      }
+      throw error;
     }
 
     return items;

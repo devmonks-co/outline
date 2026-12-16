@@ -270,6 +270,37 @@ describe("NotionClient", () => {
       expect(table.rows.map((r) => r.page.id)).toEqual(["p1", "p2"]);
     });
 
+    it("should keep a data source when the full read of a row property is not found", async () => {
+      const notion = setup(["ds1"]);
+      const ids = Array.from({ length: 25 }, (_, i) => `r${i}`);
+      const bad: PageObjectResponse = {
+        ...row("p1", "One"),
+        properties: {
+          Name: { id: "title", type: "title", title: titleOf("One") },
+          Related: {
+            id: "rel",
+            type: "relation",
+            relation: ids.map((id) => ({ id })),
+          },
+        },
+      };
+      vi.spyOn(notion["client"].dataSources, "query").mockResolvedValue(
+        list([bad, row("p2", "Two")])
+      );
+      vi.spyOn(notion["client"].pages.properties, "retrieve").mockRejectedValue(
+        apiError(APIErrorCode.ObjectNotFound, 404)
+      );
+
+      const { pages, table } = await notion.fetchDatabase("db1", {
+        titleMaxLength: 100,
+      });
+
+      expect(pages.map((page) => page.id)).toEqual(["p1", "p2"]);
+      expect(table.rows[0].properties.Related).toMatchObject({
+        relation: ids.map((id) => ({ id })),
+      });
+    });
+
     it("should import a database with one data source as before", async () => {
       const notion = setup(["ds1"]);
       vi.spyOn(notion["client"].dataSources, "query").mockResolvedValue(
