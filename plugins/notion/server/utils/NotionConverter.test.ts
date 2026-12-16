@@ -4,6 +4,7 @@ import nodesWithEmptyTextNode from "@server/test/fixtures/notion-page-with-empty
 import allNodes from "@server/test/fixtures/notion-page.json";
 import type { ProsemirrorData, ProsemirrorDoc } from "@shared/types";
 import type { PageProperty } from "../../shared/types";
+import { PageType } from "../../shared/types";
 import type { NotionPage } from "./NotionConverter";
 import { NotionConverter } from "./NotionConverter";
 
@@ -266,6 +267,37 @@ describe("NotionConverter", () => {
       ).toBe("A, B");
     });
 
+    it("converts a rollup of files to attachments", () => {
+      expect(
+        NotionConverter.propertyValue(
+          property({
+            type: "rollup",
+            rollup: {
+              type: "array",
+              function: "show_original",
+              array: [
+                {
+                  type: "files",
+                  files: [
+                    {
+                      name: "a.pdf",
+                      type: "file",
+                      file: { url: "https://x/a.pdf" },
+                    },
+                  ],
+                },
+              ],
+            },
+          })
+        )
+      ).toEqual([
+        {
+          type: "attachment",
+          attrs: { href: "https://x/a.pdf", title: "a.pdf" },
+        },
+      ]);
+    });
+
     it("converts times and unique ids", () => {
       expect(
         textOf({ type: "created_time", created_time: "2024-01-01T00:00:00Z" })
@@ -273,6 +305,42 @@ describe("NotionConverter", () => {
       expect(
         textOf({ type: "unique_id", unique_id: { prefix: "TASK", number: 12 } })
       ).toBe("TASK-12");
+    });
+  });
+
+  describe("database overview", () => {
+    const rowOf = (id: string, name: string, properties = {}) => ({
+      page: { type: PageType.Page, id, name },
+      properties: properties as Record<string, PageProperty>,
+    });
+
+    it("builds a table with a header and a linked title for each row", () => {
+      const doc = NotionConverter.database({
+        titleColumn: "Name",
+        columns: ["Status"],
+        rows: [
+          rowOf("a", "One", {
+            Status: { id: "s", type: "select", select: { name: "Open" } },
+          }),
+          rowOf("b", "Two"),
+          rowOf("c", "Three"),
+        ],
+      });
+
+      const rows = doc.content?.[0].content ?? [];
+      expect(rows).toHaveLength(4);
+      expect(
+        rows[0].content?.map((cell) => cell.content?.[0].content?.[0].text)
+      ).toEqual(["Name", "Status"]);
+      expect(rows[1].content?.[0].content?.[0].content?.[0]).toEqual(
+        expect.objectContaining({
+          type: "mention",
+          attrs: expect.objectContaining({ modelId: "a", label: "One" }),
+        })
+      );
+      expect(rows[1].content?.[1].content?.[0].content?.[0].text).toBe("Open");
+      expect(rows[2].content?.[1].content).toEqual([{ type: "paragraph" }]);
+      expect(ProsemirrorHelper.toProsemirror(doc)).toBeInstanceOf(Node);
     });
   });
 

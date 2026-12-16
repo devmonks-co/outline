@@ -37,9 +37,15 @@ import { compact, isArray } from "es-toolkit/compat";
 import { NoticeTypes } from "@shared/editor/nodes/Notice";
 import type { ProsemirrorData, ProsemirrorDoc } from "@shared/types";
 import { MentionType } from "@shared/types";
+import { ProsemirrorDataHelper } from "@shared/utils/ProsemirrorDataHelper";
 import type { ColorValue } from "@shared/utils/color";
 import Logger from "@server/logging/Logger";
-import type { Block, PageProperty } from "../../shared/types";
+import type {
+  Block,
+  DatabaseRow,
+  DatabaseTable,
+  PageProperty,
+} from "../../shared/types";
 
 /** Notion colors and the palette color they import as. */
 const notionColors: Record<string, ColorValue> = {
@@ -91,14 +97,61 @@ export class NotionConverter {
   }
 
   /**
+   * Converts a database to a document holding a table of its rows, with the
+   * title first and each title linking to the row's document.
+   *
+   * @param table the rows of the database and its columns.
+   * @returns the document, empty when the database has no rows.
+   */
+  public static database(table: DatabaseTable): ProsemirrorDoc {
+    if (!table.rows.length) {
+      return ProsemirrorDataHelper.getEmpty() as ProsemirrorDoc;
+    }
+
+    const cell = (type: "th" | "td", content: ProsemirrorData[]) => ({
+      type,
+      content: content.length ? content : [{ type: "paragraph" }],
+    });
+    const header = [table.titleColumn || "Name", ...table.columns].map((name) =>
+      cell("th", [{ type: "paragraph", content: [text(name)] }])
+    );
+
+    return {
+      type: "doc",
+      content: [
+        {
+          type: "table",
+          content: [
+            { type: "tr", content: header },
+            ...table.rows.map((row) => ({
+              type: "tr",
+              content: [
+                cell("td", [this.rowTitle(row)]),
+                ...table.columns.map((name) => {
+                  const property = row.properties[name];
+                  return cell(
+                    "td",
+                    property ? this.propertyValue(property) : []
+                  );
+                }),
+              ],
+            })),
+          ],
+        },
+      ],
+    };
+  }
+
+  /**
    * Converts the value of one page property to the content of a table cell.
    *
    * @param property the property value, with relation and people lists complete.
    * @returns the blocks of the value, empty when the property has no value.
    */
   public static propertyValue(property: PageProperty): ProsemirrorData[] {
-    if (property.type === "files") {
-      return property.files.map((file) => ({
+    const files = this.propertyFiles(property);
+    if (files) {
+      return files.map((file) => ({
         type: "attachment",
         attrs: {
           href: "file" in file ? file.file.url : file.external.url,
@@ -109,6 +162,42 @@ export class NotionConverter {
 
     const inline = this.propertyInline(property);
     return inline.length ? [{ type: "paragraph", content: inline }] : [];
+  }
+
+  private static rowTitle(row: DatabaseRow): ProsemirrorData {
+    return {
+      type: "paragraph",
+      content: [
+        {
+          type: "mention",
+          attrs: {
+            type: MentionType.Document,
+            label: row.page.name || "Untitled",
+            modelId: row.page.id,
+          },
+        },
+      ],
+    };
+  }
+
+  /**
+   * Reads the files of a files property, or of a rollup that holds only files.
+   *
+   * @param property the property value.
+   * @returns the files, or undefined when the value is not made of files.
+   */
+  private static propertyFiles(property: PageProperty) {
+    if (property.type === "files") {
+      return property.files;
+    }
+    if (property.type !== "rollup" || property.rollup.type !== "array") {
+      return undefined;
+    }
+
+    const items = property.rollup.array;
+    return items.length && items.every((item) => item.type === "files")
+      ? items.flatMap((item) => (item.type === "files" ? item.files : []))
+      : undefined;
   }
 
   /**

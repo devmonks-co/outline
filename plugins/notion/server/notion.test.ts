@@ -231,6 +231,45 @@ describe("NotionClient", () => {
       expect(result.title).toEqual("Tasks");
     });
 
+    it("should read all properties of two data sources into one table", async () => {
+      const notion = setup(["ds1", "ds2"]);
+      const schema = (id: string, names: string[]) => ({
+        ...dataSource(id, "db1", id),
+        properties: Object.fromEntries([
+          [
+            id === "ds1" ? "Name" : "Title",
+            { id: "t", name: "t", type: "title", title: {} },
+          ],
+          ...names.map((name) => [
+            name,
+            { id: name, name, type: "rich_text", rich_text: {} },
+          ]),
+        ]),
+      });
+      vi.spyOn(notion["client"].dataSources, "retrieve").mockImplementation(
+        async ({ data_source_id }) =>
+          data_source_id === "ds1"
+            ? schema("ds1", ["Notes", "Owner"])
+            : schema("ds2", ["Owner", "Budget"])
+      );
+      const query = vi
+        .spyOn(notion["client"].dataSources, "query")
+        .mockImplementation(async ({ data_source_id }) =>
+          list(
+            data_source_id === "ds1" ? [row("p1", "One")] : [row("p2", "Two")]
+          )
+        );
+
+      const { table } = await notion.fetchDatabase("db1", {
+        titleMaxLength: 100,
+      });
+
+      expect(query.mock.calls[0][0]).not.toHaveProperty("filter_properties");
+      expect(table.titleColumn).toEqual("Name");
+      expect(table.columns).toEqual(["Notes", "Owner", "Budget"]);
+      expect(table.rows.map((r) => r.page.id)).toEqual(["p1", "p2"]);
+    });
+
     it("should import a database with one data source as before", async () => {
       const notion = setup(["ds1"]);
       vi.spyOn(notion["client"].dataSources, "query").mockResolvedValue(

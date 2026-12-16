@@ -1,8 +1,7 @@
 import { APIResponseError, APIErrorCode } from "@notionhq/client";
 import { uniqBy } from "es-toolkit/compat";
 import type { ImportTaskInput, ImportTaskOutput } from "@shared/schema";
-import type { IntegrationService, ProsemirrorDoc } from "@shared/types";
-import { ProsemirrorDataHelper } from "@shared/utils/ProsemirrorDataHelper";
+import type { IntegrationService } from "@shared/types";
 import { CollectionValidation, DocumentValidation } from "@shared/validations";
 import Logger from "@server/logging/Logger";
 import { Integration } from "@server/models";
@@ -149,16 +148,14 @@ export default class NotionAPIImportTask extends APIImportTask<IntegrationServic
     try {
       // Convert Notion database to an empty page with "pages in database" as its children.
       if (item.type === PageType.Database) {
-        const { pages, emoji, ...databaseInfo } = await client.fetchDatabase(
-          item.externalId,
-          { titleMaxLength }
-        );
+        const { pages, table, emoji, ...databaseInfo } =
+          await client.fetchDatabase(item.externalId, { titleMaxLength });
 
         return {
           ...databaseInfo,
           icon: emoji,
           externalId: item.externalId,
-          content: ProsemirrorDataHelper.getEmpty() as ProsemirrorDoc,
+          content: NotionConverter.database(table),
           rootExternalId,
           children: pages.map((page) => ({
             type: page.type,
