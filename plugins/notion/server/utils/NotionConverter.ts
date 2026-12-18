@@ -72,6 +72,10 @@ const text = (value: string): ProsemirrorData => ({
   text: value,
 });
 
+/** A paragraph holding the name, empty when the name is. */
+const nameParagraph = (name: string): ProsemirrorData =>
+  name ? { type: "paragraph", content: [text(name)] } : { type: "paragraph" };
+
 /** Convert Notion blocks to Outline data. */
 export class NotionConverter {
   /**
@@ -113,7 +117,7 @@ export class NotionConverter {
       content: content.length ? content : [{ type: "paragraph" }],
     });
     const header = [table.titleColumn || "Name", ...table.columns].map((name) =>
-      cell("th", [{ type: "paragraph", content: [text(name)] }])
+      cell("th", [nameParagraph(name)])
     );
 
     return {
@@ -223,7 +227,7 @@ export class NotionConverter {
           content: [
             {
               type: "th",
-              content: [{ type: "paragraph", content: [text(name)] }],
+              content: [nameParagraph(name)],
             },
             { type: "td", content: value },
           ],

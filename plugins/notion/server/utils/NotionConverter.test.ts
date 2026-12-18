@@ -344,6 +344,51 @@ describe("NotionConverter", () => {
     });
   });
 
+  describe("empty property name", () => {
+    const hasEmptyText = (node: ProsemirrorData): boolean =>
+      (node.type === "text" && !node.text) ||
+      (node.content ?? []).some(hasEmptyText);
+
+    it("gives an empty header paragraph in both tables", () => {
+      const overview = NotionConverter.database({
+        titleColumn: "Name",
+        columns: [""],
+        rows: [
+          {
+            page: { type: PageType.Page, id: "a", name: "One" },
+            properties: {
+              "": {
+                id: "s",
+                type: "select",
+                select: { name: "Open" },
+              } as PageProperty,
+            },
+          },
+        ],
+      });
+      const rowDoc = NotionConverter.page({
+        children: [],
+        properties: {
+          Name: { id: "t", type: "title", title: [] },
+          "": { id: "a", type: "select", select: { name: "High" } },
+        },
+      } as unknown as NotionPage);
+
+      expect(overview.content?.[0].content?.[0].content?.[1]).toEqual({
+        type: "th",
+        content: [{ type: "paragraph" }],
+      });
+      expect(rowDoc.content?.[0].content?.[0].content?.[0]).toEqual({
+        type: "th",
+        content: [{ type: "paragraph" }],
+      });
+      expect(hasEmptyText(overview)).toBe(false);
+      expect(hasEmptyText(rowDoc)).toBe(false);
+      expect(ProsemirrorHelper.toProsemirror(overview)).toBeInstanceOf(Node);
+      expect(ProsemirrorHelper.toProsemirror(rowDoc)).toBeInstanceOf(Node);
+    });
+  });
+
   describe("database row properties", () => {
     const row = (properties: Record<string, object>) =>
       NotionConverter.page({
